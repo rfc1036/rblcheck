@@ -272,15 +272,80 @@ char *rblcheck_ip(const char *addr, char *rbldomain, int txt)
     return query_dns(domain, txt);
 }
 
+/* skip_dns_name()
+ * Skips a possibly compressed DNS name, returning a pointer to the first
+ * byte after it, or NULL if the name is truncated or malformed. */
+static const unsigned char *skip_dns_name(const unsigned char *cp,
+					  const unsigned char *cend)
+{
+    while (cp < cend) {
+	unsigned char len = *cp++;
+
+	if (len == 0)
+	    return cp;
+	if ((len & 0xC0) == 0xC0) {
+	    /* A compression pointer is two bytes long. */
+	    if (cp >= cend)
+		return NULL;
+	    return cp + 1;
+	}
+	/* Labels longer than 63 bytes and extended label types are invalid
+	 * in the records we parse. */
+	if (len > 63 || cend - cp < len)
+	    return NULL;
+	cp += len;
+    }
+
+    return NULL;
+}
+
+/* append_txt_string()
+ * Appends a TXT character-string to result, escaping characters which
+ * would break the output or the terminal. */
+static void append_txt_string(char *result, size_t *rlen,
+			      const unsigned char *cp, size_t len)
+{
+    static const char hex[] = "0123456789abcdef";
+
+    while (len-- > 0) {
+	unsigned char c = *cp++;
+	char buf[4];
+	size_t n;
+
+	if (c == '\n') {
+	    buf[0] = '\\';
+	    buf[1] = 'n';
+	    n = 2;
+	} else if (c == '"' || c == '\\') {
+	    buf[0] = '\\';
+	    buf[1] = (char)c;
+	    n = 2;
+	} else if (c < 0x20 || c == 0x7f) {
+	    buf[0] = '\\';
+	    buf[1] = 'x';
+	    buf[2] = hex[c >> 4];
+	    buf[3] = hex[c & 0x0f];
+	    n = 4;
+	} else {
+	    buf[0] = (char)c;
+	    n = 1;
+	}
+
+	/* Leave room for the trailing NUL. */
+	if (*rlen + n >= RESULT_SIZE)
+	    return;
+	memcpy(result + *rlen, buf, n);
+	*rlen += n;
+    }
+}
+
 char *query_dns(const char *domain, const int txt)
 {
     char *result = NULL;
     unsigned char fixedans[PACKETSZ];
     unsigned char *answer;
     const unsigned char *cp;
-    char *rp;
     const unsigned char *cend;
-    const char *rend;
     int len;
 
     /* Make our DNS query. */
@@ -291,13 +356,6 @@ char *query_dns(const char *domain, const int txt)
     /* Was there a problem? If so, the domain doesn't exist. */
     if (len == -1)
 	return result;
-
-    if (len > PACKETSZ) {
-	answer = NOFAIL(malloc(len));
-	len = res_query(domain, C_IN, T_A, answer, len);
-	if (len == -1)
-	    return result;
-    }
 
     result = NOFAIL(malloc(RESULT_SIZE));
     result[0] = '\0';
@@ -316,47 +374,53 @@ char *query_dns(const char *domain, const int txt)
 	return result;
     }
 
-    /* Skip the header and the address we queried. */
+    if (len < (int)sizeof(HEADER))
+	return result;
     cp = answer + sizeof(HEADER);
-    while (*cp != '\0') {
-	unsigned char p;
-	p = *cp++;
-	while (p--)
-	    cp++;
-    }
+    cend = answer + len;
 
-    /* This seems to be a bit of magic data that we need to
-       skip. I wish there were good online documentation
-       for programming for libresolv, so I'd know what I'm
-       skipping here. Anyone reading this, feel free to
-       enlighten me. */
-    cp += 1 + NS_INT16SZ + NS_INT32SZ;
+    /* Skip the question name, type and class. */
+    cp = skip_dns_name(cp, cend);
+    if (!cp || cend - cp < NS_INT16SZ * 2)
+	return result;
+    cp += NS_INT16SZ * 2;
 
-    /* Skip the type, class and ttl. */
-    cp += (NS_INT16SZ * 2) + NS_INT32SZ;
+    /* Find the first TXT record. */
+    while (cp < cend) {
+	unsigned short type, rdlen;
+	const unsigned char *rd;
 
-    /* Get the length and end of the buffer. */
-    NS_GET16(len, cp);
-    cend = cp + len;
+	cp = skip_dns_name(cp, cend);
+	if (!cp || cend - cp < NS_INT16SZ * 2 + NS_INT32SZ + NS_INT16SZ)
+	    break;
+	NS_GET16(type, cp);
+	cp += NS_INT16SZ;	/* class */
+	cp += NS_INT32SZ;	/* TTL */
+	NS_GET16(rdlen, cp);
+	rd = cp;
+	if (cend - cp < rdlen)
+	    break;
 
-    /* Iterate over any multiple answers we might have. In
-       this context, it's unlikely, but anyway. */
-    rp = result;
-    rend = result + RESULT_SIZE - 1;
-    while (cp < cend && rp < rend) {
-	unsigned char p;
-	p = *cp++;
-	if (p != 0) {
-	    unsigned char x;
-	    for (x = p; x > 0 && cp < cend && rp < rend; x--) {
-		if (*cp == '\n' || *cp == '"' || *cp == '\\') {
-		    *rp++ = '\\';
-		}
-		*rp++ = *cp++;
+	if (type == T_TXT) {
+	    size_t rlen = 0;
+	    const unsigned char *p = rd;
+
+	    while (p < rd + rdlen) {
+		unsigned char slen = *p++;
+		size_t avail = (size_t)(rd + rdlen - p);
+
+		if (slen > avail)
+		    slen = (unsigned char)avail;
+		append_txt_string(result, &rlen, p, slen);
+		p += slen;
 	    }
+	    result[rlen] = '\0';
+	    break;
 	}
+
+	cp += rdlen;
     }
-    *rp = '\0';
+
     return result;
 }
 
