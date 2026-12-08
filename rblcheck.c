@@ -339,6 +339,87 @@ static void append_txt_string(char *result, size_t *rlen,
     }
 }
 
+/* dns_first_ipv4()
+ * Returns the address of the first A record in the answer section, or 0 if
+ * there is none. */
+static unsigned long dns_first_ipv4(const unsigned char *answer, int len)
+{
+    const unsigned char *cp, *cend;
+
+    if (len < (int)sizeof(HEADER))
+	return 0;
+    cp = answer + sizeof(HEADER);
+    cend = answer + len;
+
+    /* Skip the question name, type and class. */
+    cp = skip_dns_name(cp, cend);
+    if (!cp || cend - cp < NS_INT16SZ * 2)
+	return 0;
+    cp += NS_INT16SZ * 2;
+
+    while (cp < cend) {
+	unsigned short type, rdlen;
+	const unsigned char *rd;
+
+	cp = skip_dns_name(cp, cend);
+	if (!cp || cend - cp < NS_INT16SZ * 2 + NS_INT32SZ + NS_INT16SZ)
+	    break;
+	NS_GET16(type, cp);
+	cp += NS_INT16SZ;	/* class */
+	cp += NS_INT32SZ;	/* TTL */
+	NS_GET16(rdlen, cp);
+	rd = cp;
+	if (cend - cp < rdlen)
+	    break;
+	if (type == T_A && rdlen == NS_INT32SZ)
+	    return ((unsigned long)rd[0] << 24) | (rd[1] << 16) |
+		(rd[2] << 8) | rd[3];
+	cp += rdlen;
+    }
+
+    return 0;
+}
+
+/* Set by query_dns() when the DNSBL answer is an error return code. */
+static const char *dnsbl_error;
+
+/* dnsbl_error_message()
+ * Returns a description of a DNSBL error return code, or NULL if the
+ * address is not an error code.
+ * DNSBL operators use the 127.255.255.0/24 range to report errors instead
+ * of a listing, e.g. 127.255.255.252 for a wrong DNSBL name and
+ * 127.255.255.254 when a public resolver is used. */
+static const char *dnsbl_error_message(unsigned long address)
+{
+    static char message[96];
+    static const struct {
+	unsigned long address;
+	const char *description;
+    } errors[] = {
+	{ 0x7fffffFA, "the DQS key is disabled" },
+	{ 0x7fffffFB, "the DQS key is illegally used" },
+	{ 0x7fffffFC, "typo in the DNSBL name" },
+	{ 0x7fffffFE, "query through a public or open resolver" },
+	{ 0x7fffffFF, "too many queries" },
+    };
+    const char *description = NULL;
+    size_t i;
+
+    if ((address & 0xFFFFFF00) != 0x7FFFFF00)
+	return NULL;
+    for (i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)
+	if (errors[i].address == address) {
+	    description = errors[i].description;
+	    break;
+	}
+
+    snprintf(message, sizeof(message), "%s (error %lu.%lu.%lu.%lu)",
+	     description ? description : "unknown DNSBL error code",
+	     (address >> 24) & 0xFF, (address >> 16) & 0xFF,
+	     (address >> 8) & 0xFF, address & 0xFF);
+    return message;
+}
+
 char *query_dns(const char *domain, const int txt)
 {
     char *result = NULL;
@@ -348,6 +429,8 @@ char *query_dns(const char *domain, const int txt)
     const unsigned char *cend;
     int len;
 
+    dnsbl_error = NULL;
+
     /* Make our DNS query. */
     res_init();
     answer = fixedans;
@@ -355,6 +438,11 @@ char *query_dns(const char *domain, const int txt)
 
     /* Was there a problem? If so, the domain doesn't exist. */
     if (len == -1)
+	return result;
+
+    /* Error return codes are not listings. */
+    dnsbl_error = dnsbl_error_message(dns_first_ipv4(answer, len));
+    if (dnsbl_error)
 	return result;
 
     result = NOFAIL(malloc(RESULT_SIZE));
@@ -730,6 +818,12 @@ int full_rblcheck(char *addr, struct opts *opt)
 	    response = rblcheck_file(addr + 1, ptr->site, opt->txt);
 	else
 	    response = rblcheck_ip(addr, ptr->site, opt->txt);
+	if (dnsbl_error) {
+	    fprintf(stderr, "%s: %s: %s: %s\n", progname, addr, ptr->site,
+		    dnsbl_error);
+	    free(response);
+	    continue;
+	}
 	if (!opt->quiet || response)
 	    printf("%s %s%s%s%s%s%s", addr,
 		   (!opt->quiet && !response ? "not " : ""),
