@@ -787,7 +787,15 @@ int main(int argc, char *argv[])
 	/* Handle addresses from stdin. */
 	if (argv[optind][0] == '-' && argv[optind][1] == '\0')
 	    while (fgets(inbuf, RESULT_SIZE - 1, stdin) != NULL) {
-		inbuf[strlen(inbuf) - 1] = '\0';
+		size_t linelen = strlen(inbuf);
+
+		/* Strip the line terminator, if any. */
+		while (linelen > 0 &&
+		       (inbuf[linelen - 1] == '\n' ||
+			inbuf[linelen - 1] == '\r'))
+		    inbuf[--linelen] = '\0';
+		if (linelen == 0)
+		    continue;
 		rblfiltered += full_rblcheck(inbuf, opt);
 		if (opt->firstmatch && rblfiltered)
 		    return rblfiltered;
