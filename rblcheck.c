@@ -429,15 +429,18 @@ size_t read_file(const char *path, char **buf_result)
     if (fd < 0)
 	err_sys("cannot open file '%s'", path);
 
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+    for (;;) {
+	n = read(fd, buf, sizeof(buf));
+	if (n == 0)
+	    break;
 	if (n < 0) {
-	    if (errno == EAGAIN)
+	    if (errno == EINTR || errno == EAGAIN)
 		continue;
 	    err_sys("cannot read file '%s'", path);
 	}
-	str = realloc(str, len + n + 1);
-	memcpy(str + len, buf, n);
-	len += n;
+	str = NOFAIL(realloc(str, len + (size_t)n + 1));
+	memcpy(str + len, buf, (size_t)n);
+	len += (size_t)n;
 	str[len] = '\0';
     }
 
