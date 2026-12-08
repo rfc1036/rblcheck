@@ -1,0 +1,19 @@
+# vim:syntax=apparmor
+# Example AppArmor profile for rblcheck(1).
+# Install it in /etc/apparmor.d/usr.bin.rblcheck and load it with
+# apparmor_parser -r /etc/apparmor.d/usr.bin.rblcheck
+abi <abi/4.0>,
+include <tunables/global>
+
+profile rblcheck /usr/bin/rblcheck flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+
+  /usr/bin/rblcheck mr,
+
+  # Uncomment and adjust to use the @file HashBL feature.
+  # Note that this does not work with the DynamicUser= setting used by the
+  # supplied systemd service.
+  # owner @{HOME}/** r,
+}

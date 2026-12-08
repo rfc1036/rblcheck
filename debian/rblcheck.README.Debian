@@ -1,0 +1,56 @@
+Hardening rblcheck
+==================
+
+rblcheck queries DNSBL zones operated by third parties and parses the DNS
+answers itself, so a malicious or compromised resolver or zone can feed it
+untrusted data.  The examples in /usr/share/doc/rblcheck/examples show how
+to run it with systemd and AppArmor restricted to what it needs.
+
+Daily systemd timer
+-------------------
+
+rblcheck@.service is a oneshot service running rblcheck under the systemd
+sandboxing options, and rblcheck@.timer runs it once a day.  To check an
+address every day run:
+
+    systemctl enable --now rblcheck@192.0.2.1.timer
+
+Replace 192.0.2.1 with the address to check.  Escape special characters in
+the instance name as described in systemd.unit(5), for example when using
+an IPv6 address.
+
+The output is logged to the journal.  The service exits with a non-zero
+status when the address is listed, so a listing shows up in
+"systemctl --failed" and can trigger an OnFailure= unit.  Remove -q from
+ExecStart if you also want to log addresses which are not listed.
+
+"systemd-analyze security rblcheck@192.0.2.1.service" can be used to
+check the sandboxing score of the resulting unit.
+
+Either systemd sandboxing or the AppArmor profile can be used on its
+own; together they provide defence in depth.
+
+ProtectHome=yes and ProtectSystem=strict are used, which prevents the use
+of the @file HashBL feature.  To use it, run the service as the owner of
+the file, add ReadOnlyPaths= for its directory, relax ProtectHome= and
+adjust the AppArmor profile.
+
+AppArmor profile
+----------------
+
+usr.bin.rblcheck is an example AppArmor profile which only allows reading
+the binary and the name service and crypto configuration:
+
+    install -m 0644 /usr/share/doc/rblcheck/examples/usr.bin.rblcheck \
+        /etc/apparmor.d/
+    apparmor_parser -r /etc/apparmor.d/usr.bin.rblcheck
+
+Uncomment the appropriate rule to allow reading files for the @file HashBL
+feature.
+
+The TXT records shown by the -t option are attacker-controlled data: treat
+them as untrusted input and do not pass them to a shell or another parser
+which does not expect them.
+
+These files are examples only: they are not active and nothing is
+installed in /etc/systemd/system or /etc/apparmor.d.
