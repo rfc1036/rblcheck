@@ -631,7 +631,7 @@ int query_type(const char *s)
 
     /* contains an alphabetic character */
     for (p = s; *p != '\0'; p++)
-	if ((*p >= 'a' && *p <= 'z') || (*p >= 'a' && *p <= 'z'))
+	if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z'))
 	    return RBLCHECK_DOMAIN;
 
     return RBLCHECK_IP;
