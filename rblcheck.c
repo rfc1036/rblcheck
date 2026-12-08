@@ -385,7 +385,7 @@ char *canonicalize_email_address(const char *email)
 
     /* copy the address and convert it to lower case */
     for(int i = 0; email[i] != '\0'; i++)
-	canonical[i] = tolower(email[i]);
+	canonical[i] = (char)tolower((unsigned char)email[i]);
 
     at = strchr(canonical, '@');
     if (!at)
